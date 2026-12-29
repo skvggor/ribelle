@@ -31,18 +31,18 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [build-system]
-requires = ["uv_build==0.13.4"]
+requires = ["uv_build==0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv]
-required-version = ">=0.13.4,<0.14.0"
+required-version = ">=0.14.0,<0.15.0"
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.1",
-    "ty>=0.0.90",
-    "uv-build==0.13.4",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+    "uv-build==0.14.0",
 ]
