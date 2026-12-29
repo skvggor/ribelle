@@ -5,7 +5,7 @@ Back up audio CDs as lossless FLAC files with metadata from MusicBrainz.
 ## Requirements
 
 - Python 3.12 or newer and [uv](https://docs.astral.sh/uv/)
-- `cdparanoia` and `flac` on `PATH` (Arch Linux: `sudo pacman -S cdparanoia flac`)
+- `cdparanoia`, `flac`, and `eject` on `PATH` (Arch Linux: `sudo pacman -S cdparanoia flac util-linux`)
 - An internet connection for MusicBrainz lookups
 
 ## Usage
@@ -25,7 +25,9 @@ are never overwritten. Use `--device /dev/sr1` to preselect a drive or
 `--output /path/to/music` to change the destination. `--high-contrast` selects the ANSI
 theme, and `--reduced-motion` disables animated loading indicators. MusicBrainz outages
 are retried with the server's `Retry-After` delay. Set `RIBELLE_REDUCED_MOTION=1` to keep
-loading feedback static by default.
+loading feedback static by default. Use the **Eject CD** button (or `Ctrl+E`) to eject the
+selected drive; Ribelle plays a completion sound (falling back to the terminal bell) once a
+backup finishes.
 
 ## Screenshot
 
@@ -54,7 +56,7 @@ with pinned container digests. Set `SONAR_KEEP_ALIVE=1` to leave the server avai
 
 - `domain` contains validated album and track metadata.
 - `application` defines catalog and ripping boundaries and coordinates the rip workflow.
-- `infrastructure` adapts MusicBrainz, `cdparanoia`, FLAC encoding, and Mutagen tagging.
+- `infrastructure` adapts MusicBrainz, `cdparanoia`, `eject`, FLAC encoding, Mutagen tagging, and system completion sounds.
 - `presentation` contains the Textual screens and interactive workflow.
 - `cli` parses command-line options and wires the adapters into the TUI.
 

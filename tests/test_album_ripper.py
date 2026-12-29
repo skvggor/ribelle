@@ -20,6 +20,9 @@ class FakeDiscReader:
         self.track_numbers.append(track_number)
         wave_path.write_bytes(f"wave {track_number}".encode())
 
+    def eject(self, device: str) -> None:
+        return None
+
 
 class FakeFlacEncoder:
     def encode(self, wave_path: Path, flac_path: Path) -> None:

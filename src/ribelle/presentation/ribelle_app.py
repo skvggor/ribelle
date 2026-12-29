@@ -23,10 +23,13 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from ribelle.application.album_catalog import AlbumCatalog
+from ribelle.application.completion_sound import CompletionSoundPlayer
 from ribelle.application.release_matching import find_matching_discs
 from ribelle.application.rip_album import AlbumRipperPort, AudioDiscReader
 from ribelle.domain.album_metadata import AlbumMetadata
 
+DRIVE_SELECT_SELECTOR = "#drive-select"
+EJECT_BUTTON_SELECTOR = "#eject-button"
 RELEASE_PANEL_SELECTOR = "#release-panel"
 PROGRESS_PANEL_SELECTOR = "#progress-panel"
 RIP_BUTTON_SELECTOR = "#rip-button"
@@ -43,6 +46,7 @@ class RibelleApp(App[None]):
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (72, "-wide")]
     BINDINGS = [
         ("ctrl+r", "search", "Search releases"),
+        ("ctrl+e", "eject", "Eject CD"),
         ("ctrl+q", "quit", "Quit"),
     ]
 
@@ -52,6 +56,7 @@ class RibelleApp(App[None]):
         catalog: AlbumCatalog,
         ripper: AlbumRipperPort,
         *,
+        sound_player: CompletionSoundPlayer | None = None,
         initial_artist: str | None = None,
         initial_album: str | None = None,
         initial_device: str | None = None,
@@ -63,6 +68,7 @@ class RibelleApp(App[None]):
         self._disc_reader = disc_reader
         self._catalog = catalog
         self._ripper = ripper
+        self._sound_player = sound_player
         available_devices = disc_reader.discover_devices()
         if initial_device is not None and initial_device not in available_devices:
             available_devices = (initial_device, *available_devices)
@@ -119,7 +125,13 @@ class RibelleApp(App[None]):
                             placeholder="Save to (~/Music)",
                             id="output-input",
                         )
-                    yield Button("Find matching releases", id="search-button", variant="primary")
+                    with Horizontal(classes="action-row"):
+                        yield Button(
+                            "Find matching releases",
+                            id="search-button",
+                            variant="primary",
+                        )
+                        yield Button("Eject CD", id="eject-button")
                 yield LoadingIndicator(id="loading-indicator")
                 yield Static("Ready. Insert an audio CD to begin.", id="status")
                 with Vertical(id="release-panel"):
@@ -162,7 +174,7 @@ class RibelleApp(App[None]):
     async def search_button_pressed(self) -> None:
         artist = self.query_one("#artist-input", Input).value.strip()
         album_title = self.query_one("#album-input", Input).value.strip()
-        selected_device = self.query_one("#drive-select", Select).value
+        selected_device = self.query_one(DRIVE_SELECT_SELECTOR, Select).value
         if not artist or not album_title:
             self._show_error("Enter both an artist and an album title.")
             return
@@ -172,12 +184,22 @@ class RibelleApp(App[None]):
         output_directory = Path(self.query_one("#output-input", Input).value).expanduser()
         await self._search_and_rip(artist, album_title, selected_device, output_directory)
 
+    @on(Button.Pressed, EJECT_BUTTON_SELECTOR)
+    async def eject_button_pressed(self) -> None:
+        if self._busy:
+            return
+        selected_device = self.query_one(DRIVE_SELECT_SELECTOR, Select).value
+        if not isinstance(selected_device, str):
+            self._show_error("Select a CD drive before ejecting.")
+            return
+        await self._eject_disc(selected_device)
+
     @on(Button.Pressed, RIP_BUTTON_SELECTOR)
     async def rip_button_pressed(self) -> None:
         if self._selected_release_index is None:
             return
         album, disc_number = self._matching_discs[self._selected_release_index]
-        selected_device = self.query_one("#drive-select", Select).value
+        selected_device = self.query_one(DRIVE_SELECT_SELECTOR, Select).value
         if not isinstance(selected_device, str):
             self._show_error("Select a CD drive before ripping.")
             return
@@ -193,6 +215,10 @@ class RibelleApp(App[None]):
         if not self._busy:
             await self.search_button_pressed()
 
+    async def action_eject(self) -> None:
+        if not self._busy:
+            await self.eject_button_pressed()
+
     async def _search_and_rip(
         self,
         artist: str,
@@ -207,8 +233,7 @@ class RibelleApp(App[None]):
         self._selected_release_index = None
         self.query_one(RELEASE_PANEL_SELECTOR).display = False
         self.query_one(PROGRESS_PANEL_SELECTOR).display = False
-        self.query_one(RIP_BUTTON_SELECTOR, Button).disabled = True
-        self.query_one(SEARCH_BUTTON_SELECTOR, Button).disabled = True
+        self._set_busy_controls(True)
         self._set_loading(True)
         try:
             self.query_one(STATUS_SELECTOR, Static).update("Checking the audio CD...")
@@ -238,7 +263,25 @@ class RibelleApp(App[None]):
         finally:
             self._busy = False
             self._set_loading(False)
-            self.query_one(SEARCH_BUTTON_SELECTOR, Button).disabled = False
+            self._set_busy_controls(False)
+
+    async def _eject_disc(self, device: str) -> None:
+        self._busy = True
+        self._set_busy_controls(True)
+        self._set_loading(True)
+        try:
+            self.query_one(STATUS_SELECTOR, Static).update("Ejecting the audio CD...")
+            await asyncio.to_thread(self._disc_reader.eject, device)
+            self._matching_discs = ()
+            self._selected_release_index = None
+            self.query_one(RELEASE_PANEL_SELECTOR).display = False
+            self.query_one(STATUS_SELECTOR, Static).update(f"Ejected {device}.")
+        except (CalledProcessError, OSError) as error:
+            self._show_error(_error_message(error))
+        finally:
+            self._busy = False
+            self._set_loading(False)
+            self._set_busy_controls(False)
 
     async def _rip_selected(
         self,
@@ -249,8 +292,7 @@ class RibelleApp(App[None]):
     ) -> None:
         already_busy = self._busy
         self._busy = True
-        self.query_one(SEARCH_BUTTON_SELECTOR, Button).disabled = True
-        self.query_one(RIP_BUTTON_SELECTOR, Button).disabled = True
+        self._set_busy_controls(True)
         disc_track_count = sum(track.disc_number == disc_number for track in album.tracks)
         progress = self.query_one("#rip-progress", ProgressBar)
         progress.update(total=disc_track_count, progress=0)
@@ -282,15 +324,23 @@ class RibelleApp(App[None]):
         finally:
             self._set_loading(False)
             self._busy = already_busy
-            self.query_one(SEARCH_BUTTON_SELECTOR, Button).disabled = already_busy
-            self.query_one(RIP_BUTTON_SELECTOR, Button).disabled = (
-                already_busy or self._selected_release_index is None
-            )
+            self._set_busy_controls(already_busy)
 
         self.query_one(STATUS_SELECTOR, Static).update(
             f"Backup complete: {len(ripped_files)} FLAC files saved."
         )
         self.query_one("#destination-status", Static).update(str(output_directory))
+        await self._play_completion_sound()
+
+    async def _play_completion_sound(self) -> None:
+        played = False
+        if self._sound_player is not None:
+            try:
+                played = await asyncio.to_thread(self._sound_player.play)
+            except OSError:
+                played = False
+        if not played:
+            self.bell()
 
     def _show_release_choices(
         self,
@@ -317,6 +367,13 @@ class RibelleApp(App[None]):
     def _set_loading(self, is_loading: bool) -> None:
         loading_indicator = self.query_one("#loading-indicator", LoadingIndicator)
         loading_indicator.display = is_loading and not self._reduced_motion
+
+    def _set_busy_controls(self, is_busy: bool) -> None:
+        self.query_one(SEARCH_BUTTON_SELECTOR, Button).disabled = is_busy
+        self.query_one(EJECT_BUTTON_SELECTOR, Button).disabled = is_busy
+        self.query_one(RIP_BUTTON_SELECTOR, Button).disabled = (
+            is_busy or self._selected_release_index is None
+        )
 
 
 def _error_message(error: Exception) -> str:

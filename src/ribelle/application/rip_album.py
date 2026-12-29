@@ -10,13 +10,15 @@ from ribelle.domain.album_metadata import AlbumMetadata, TrackMetadata
 
 
 class AudioDiscReader(Protocol):
-    """Inspect an audio disc and extract tracks to uncompressed waveform files."""
+    """Inspect an audio disc, extract tracks, and eject the optical drive."""
 
     def discover_devices(self, device_directory: Path = Path("/dev")) -> tuple[str, ...]: ...
 
     def track_count(self, device: str) -> int: ...
 
     def rip_track(self, device: str, track_number: int, wave_path: Path) -> None: ...
+
+    def eject(self, device: str) -> None: ...
 
 
 class FlacEncoder(Protocol):

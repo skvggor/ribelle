@@ -30,3 +30,11 @@ class CdParanoiaDrive:
             capture_output=True,
             text=True,
         )
+
+    def eject(self, device: str) -> None:
+        run(
+            ["eject", device],
+            check=True,
+            capture_output=True,
+            text=True,
+        )

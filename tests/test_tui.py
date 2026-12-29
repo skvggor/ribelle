@@ -18,11 +18,14 @@ class FakeDiscReader:
         track_count: int = 1,
         devices: tuple[str, ...] = ("/dev/sr0",),
         error: OSError | None = None,
+        eject_error: Exception | None = None,
     ) -> None:
         self._track_count = track_count
         self._devices = devices
         self._error = error
+        self._eject_error = eject_error
         self.inspected_devices: list[str] = []
+        self.ejected_devices: list[str] = []
 
     def discover_devices(self, device_directory: Path = Path("/dev")) -> tuple[str, ...]:
         return self._devices
@@ -35,6 +38,24 @@ class FakeDiscReader:
 
     def rip_track(self, device: str, track_number: int, wave_path: Path) -> None:
         raise AssertionError("The test app must use its fake album ripper")
+
+    def eject(self, device: str) -> None:
+        self.ejected_devices.append(device)
+        if self._eject_error is not None:
+            raise self._eject_error
+
+
+class FakeSoundPlayer:
+    def __init__(self, played: bool = True, error: OSError | None = None) -> None:
+        self._played = played
+        self._error = error
+        self.play_count = 0
+
+    def play(self) -> bool:
+        self.play_count += 1
+        if self._error is not None:
+            raise self._error
+        return self._played
 
 
 class FakeCatalog:
@@ -291,3 +312,145 @@ async def test_tui_applies_high_contrast_and_reduced_motion_preferences() -> Non
         assert app.theme == "ansi-dark"
         assert app.animation_level == "none"
         assert not app.query_one("#loading-indicator").display
+
+
+@pytest.mark.asyncio
+async def test_tui_eject_button_ejects_the_selected_drive_and_clears_choices() -> None:
+    first_album = album_with_one_track("First pressing")
+    second_album = album_with_one_track("Second pressing")
+    disc_reader = FakeDiscReader(devices=("/dev/sr0", "/dev/sr1"))
+    app = RibelleApp(
+        disc_reader,
+        FakeCatalog((first_album, second_album)),
+        FakeAlbumRipper(),
+        initial_artist="Artist",
+        initial_album="Album",
+        initial_device="/dev/sr1",
+    )
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        assert app.query_one("#release-panel").display is True
+
+        await pilot.click("#eject-button")
+        await pilot.pause(0.1)
+
+        assert disc_reader.ejected_devices == ["/dev/sr1"]
+        assert "ejected /dev/sr1" in static_text(app, "#status").lower()
+        assert app.query_one("#release-panel").display is False
+        assert app.query_one("#eject-button", Button).disabled is False
+
+
+@pytest.mark.asyncio
+async def test_tui_eject_shortcut_reports_errors_without_exiting() -> None:
+    disc_reader = FakeDiscReader(eject_error=OSError("drive tray locked"))
+    app = RibelleApp(disc_reader, FakeCatalog(()), FakeAlbumRipper())
+
+    async with app.run_test() as pilot:
+        await pilot.press("ctrl+e")
+        await pilot.pause(0.1)
+
+        assert disc_reader.ejected_devices == ["/dev/sr0"]
+        assert "drive tray locked" in static_text(app, "#status").lower()
+        assert app.is_running
+        assert app.query_one("#eject-button", Button).disabled is False
+
+
+@pytest.mark.asyncio
+async def test_tui_plays_completion_sound_when_ripping_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sound_player = FakeSoundPlayer(played=True)
+    bell_calls: list[bool] = []
+    app = RibelleApp(
+        FakeDiscReader(),
+        FakeCatalog((album_with_one_track(),)),
+        FakeAlbumRipper(),
+        sound_player=sound_player,
+        initial_artist="Artist",
+        initial_album="Album",
+        output_directory=tmp_path,
+    )
+    monkeypatch.setattr(app, "bell", lambda: bell_calls.append(True))
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+
+        assert sound_player.play_count == 1
+        assert bell_calls == []
+
+
+@pytest.mark.asyncio
+async def test_tui_falls_back_to_terminal_bell_when_completion_sound_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sound_player = FakeSoundPlayer(played=False)
+    bell_calls: list[bool] = []
+    app = RibelleApp(
+        FakeDiscReader(),
+        FakeCatalog((album_with_one_track(),)),
+        FakeAlbumRipper(),
+        sound_player=sound_player,
+        initial_artist="Artist",
+        initial_album="Album",
+        output_directory=tmp_path,
+    )
+    monkeypatch.setattr(app, "bell", lambda: bell_calls.append(True))
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+
+        assert sound_player.play_count == 1
+        assert bell_calls == [True]
+        assert "complete" in static_text(app, "#status").lower()
+
+
+@pytest.mark.asyncio
+async def test_tui_does_not_play_completion_sound_when_ripping_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sound_player = FakeSoundPlayer(played=True)
+    bell_calls: list[bool] = []
+    app = RibelleApp(
+        FakeDiscReader(),
+        FakeCatalog((album_with_one_track(),)),
+        FakeAlbumRipper(error=OSError("drive read failed")),
+        sound_player=sound_player,
+        initial_artist="Artist",
+        initial_album="Album",
+    )
+    monkeypatch.setattr(app, "bell", lambda: bell_calls.append(True))
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+
+        assert sound_player.play_count == 0
+        assert bell_calls == []
+
+
+@pytest.mark.asyncio
+async def test_tui_falls_back_to_terminal_bell_when_sound_player_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sound_player = FakeSoundPlayer(error=OSError("audio backend failed"))
+    bell_calls: list[bool] = []
+    app = RibelleApp(
+        FakeDiscReader(),
+        FakeCatalog((album_with_one_track(),)),
+        FakeAlbumRipper(),
+        sound_player=sound_player,
+        initial_artist="Artist",
+        initial_album="Album",
+        output_directory=tmp_path,
+    )
+    monkeypatch.setattr(app, "bell", lambda: bell_calls.append(True))
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+
+        assert sound_player.play_count == 1
+        assert bell_calls == [True]
+        assert "complete" in static_text(app, "#status").lower()

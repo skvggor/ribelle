@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ribelle.application.rip_album import AlbumRipper
 from ribelle.infrastructure.audio_cd import CdParanoiaDrive
+from ribelle.infrastructure.completion_sound import SystemCompletionSound
 from ribelle.infrastructure.flac_encoding import FlacEncoderAdapter
 from ribelle.infrastructure.flac_tags import MutagenTagWriter
 from ribelle.infrastructure.musicbrainz_catalog import MusicBrainzCatalog
@@ -43,6 +44,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         disc_reader,
         MusicBrainzCatalog(),
         AlbumRipper(disc_reader, FlacEncoderAdapter(), MutagenTagWriter()),
+        sound_player=SystemCompletionSound(),
         initial_artist=options.artist,
         initial_album=options.album,
         initial_device=options.device,

@@ -1,11 +1,12 @@
 from collections.abc import Sequence
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess
 
 import pytest
 
 from ribelle.domain.album_metadata import AlbumMetadata, TrackMetadata
 from ribelle.infrastructure.audio_cd import CdParanoiaDrive
+from ribelle.infrastructure.completion_sound import SystemCompletionSound
 from ribelle.infrastructure.flac_encoding import FlacEncoderAdapter
 from ribelle.infrastructure.flac_tags import MutagenTagWriter
 
@@ -73,6 +74,109 @@ def test_cdparanoia_rips_a_track_to_the_requested_wave_file(
 
     assert commands == [["cdparanoia", "-d", "/dev/sr0", "4", str(wave_path)]]
     assert invocation_options == [(True, True, True)]
+
+
+def test_cdparanoia_ejects_the_selected_optical_drive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[Sequence[str]] = []
+    invocation_options: list[tuple[bool, bool, bool]] = []
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        check: bool,
+        capture_output: bool = False,
+        text: bool = False,
+    ) -> CompletedProcess[str]:
+        commands.append(command)
+        invocation_options.append((check, capture_output, text))
+        return CompletedProcess(args=command, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ribelle.infrastructure.audio_cd.run", fake_run)
+
+    CdParanoiaDrive().eject("/dev/sr1")
+
+    assert commands == [["eject", "/dev/sr1"]]
+    assert invocation_options == [(True, True, True)]
+
+
+def test_system_completion_sound_plays_the_sound_file_with_pw_play(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sound_file = tmp_path / "complete.oga"
+    sound_file.write_bytes(b"sound")
+    commands: list[Sequence[str]] = []
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        check: bool,
+        capture_output: bool = False,
+        text: bool = False,
+    ) -> CompletedProcess[str]:
+        commands.append(command)
+        return CompletedProcess(args=command, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ribelle.infrastructure.completion_sound.run", fake_run)
+
+    assert SystemCompletionSound(sound_file=sound_file).play() is True
+    assert commands == [["pw-play", str(sound_file)]]
+
+
+def test_system_completion_sound_falls_back_when_earlier_players_fail(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sound_file = tmp_path / "complete.oga"
+    sound_file.write_bytes(b"sound")
+    commands: list[Sequence[str]] = []
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        check: bool,
+        capture_output: bool = False,
+        text: bool = False,
+    ) -> CompletedProcess[str]:
+        commands.append(command)
+        if command[0] == "pw-play":
+            raise FileNotFoundError("pw-play not installed")
+        if command[0] == "paplay":
+            raise CalledProcessError(1, list(command), stderr="no pulse daemon")
+        return CompletedProcess(args=command, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ribelle.infrastructure.completion_sound.run", fake_run)
+
+    assert SystemCompletionSound(sound_file=sound_file).play() is True
+    assert commands == [
+        ["pw-play", str(sound_file)],
+        ["paplay", str(sound_file)],
+        ["canberra-gtk-play", "--id", "complete"],
+    ]
+
+
+def test_system_completion_sound_skips_file_players_when_sound_file_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    commands: list[Sequence[str]] = []
+
+    def fake_run(
+        command: Sequence[str],
+        *,
+        check: bool,
+        capture_output: bool = False,
+        text: bool = False,
+    ) -> CompletedProcess[str]:
+        commands.append(command)
+        raise FileNotFoundError("not installed")
+
+    monkeypatch.setattr("ribelle.infrastructure.completion_sound.run", fake_run)
+
+    assert SystemCompletionSound(sound_file=tmp_path / "missing.oga").play() is False
+    assert commands == [["canberra-gtk-play", "--id", "complete"]]
 
 
 def test_flac_encoder_requests_lossless_best_compression(

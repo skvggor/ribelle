@@ -36,9 +36,14 @@ Screen {
     border: round $primary;
 }
 
-#search-panel .field-row {
+#search-panel .field-row,
+#search-panel .action-row {
     layout: horizontal;
     height: 3;
+}
+
+#search-panel .action-row {
+    margin-top: 1;
 }
 
 #search-panel Input,
@@ -47,7 +52,15 @@ Screen {
     margin: 0 1 0 0;
 }
 
-#search-button,
+#search-button {
+    width: 2fr;
+    margin: 0 1 0 0;
+}
+
+#eject-button {
+    width: 1fr;
+}
+
 #rip-button {
     width: 100%;
     margin-top: 1;
@@ -112,13 +125,16 @@ Screen.-narrow #progress-panel {
     padding: 1;
 }
 
-Screen.-narrow #search-panel .field-row {
+Screen.-narrow #search-panel .field-row,
+Screen.-narrow #search-panel .action-row {
     layout: vertical;
     height: auto;
 }
 
 Screen.-narrow #search-panel Input,
-Screen.-narrow #search-panel Select {
+Screen.-narrow #search-panel Select,
+Screen.-narrow #search-button,
+Screen.-narrow #eject-button {
     width: 100%;
     margin: 0 0 1 0;
 }

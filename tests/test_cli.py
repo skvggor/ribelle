@@ -17,6 +17,14 @@ class FakeDiscReader:
     def rip_track(self, device: str, track_number: int, wave_path: Path) -> None:
         return None
 
+    def eject(self, device: str) -> None:
+        return None
+
+
+class FakeCompletionSound:
+    def play(self) -> bool:
+        return True
+
 
 class FakeCatalog:
     def search(self, artist: str, title: str) -> tuple[()]:
@@ -57,6 +65,7 @@ def install_fake_components(monkeypatch: pytest.MonkeyPatch, app: FakeTextualApp
     monkeypatch.setattr(cli, "CdParanoiaDrive", FakeDiscReader)
     monkeypatch.setattr(cli, "MusicBrainzCatalog", FakeCatalog)
     monkeypatch.setattr(cli, "AlbumRipper", FakeRipper)
+    monkeypatch.setattr(cli, "SystemCompletionSound", FakeCompletionSound)
 
     def create_app(*dependencies: object, **settings: object) -> FakeTextualApp:
         app.configure(dependencies, settings)
@@ -89,7 +98,8 @@ def test_main_opens_textual_with_search_arguments_and_accessibility_options(
 
     assert return_code == 0
     assert app.started
-    assert app.settings == {
+    assert isinstance(app.settings["sound_player"], FakeCompletionSound)
+    assert {key: value for key, value in app.settings.items() if key != "sound_player"} == {
         "initial_artist": "Artist",
         "initial_album": "Album",
         "initial_device": "/dev/sr1",
