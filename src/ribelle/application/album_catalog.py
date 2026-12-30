@@ -9,5 +9,10 @@ from ribelle.domain.album_metadata import AlbumMetadata
 class AlbumCatalog(Protocol):
     """Provides album metadata from an external catalog."""
 
-    def search(self, artist: str, title: str) -> tuple[AlbumMetadata, ...]:
+    def search(
+        self,
+        artist: str,
+        title: str,
+        track_count: int | None = None,
+    ) -> tuple[AlbumMetadata, ...]:
         """Find matching album releases."""

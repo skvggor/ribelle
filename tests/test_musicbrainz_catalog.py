@@ -84,7 +84,9 @@ def test_search_returns_release_metadata_with_tracks_in_order(
     assert len(requests) == 2
     assert "artist%3A%22Artist%22" in requests[0].full_url
     assert "recordings" in requests[1].full_url
-    assert requests[0].get_header("User-agent")
+    assert requests[0].get_header("User-agent") == (
+        "ribelle/0.1.0 (https://github.com/skvggor/ribelle)"
+    )
 
 
 def test_search_returns_no_albums_when_musicbrainz_finds_no_releases(
@@ -240,10 +242,234 @@ def test_search_stops_after_the_retry_limit_with_a_clear_error(
     monkeypatch.setattr("ribelle.infrastructure.musicbrainz_catalog.urlopen", fake_urlopen)
 
     catalog = MusicBrainzCatalog(sleep=delays.append)
-    with pytest.raises(MusicBrainzUnavailableError, match="after 3 attempts"):
+    with pytest.raises(MusicBrainzUnavailableError, match="after 5 attempts"):
         catalog.search("Artist", "Album")
 
-    assert delays == [1.0, 2.0]
+    assert delays == [1.0, 2.0, 4.0, 8.0]
+
+
+def test_search_backs_off_exponentially_when_retry_after_is_one_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = Message()
+    headers["Retry-After"] = "1"
+    responses: Iterator[FakeResponse | HTTPError] = iter(
+        [
+            HTTPError(
+                "https://musicbrainz.org/ws/2/release/",
+                503,
+                "Service Unavailable",
+                headers,
+                None,
+            ),
+            HTTPError(
+                "https://musicbrainz.org/ws/2/release/",
+                503,
+                "Service Unavailable",
+                headers,
+                None,
+            ),
+            HTTPError(
+                "https://musicbrainz.org/ws/2/release/",
+                503,
+                "Service Unavailable",
+                headers,
+                None,
+            ),
+            FakeResponse({"releases": []}),
+        ]
+    )
+    delays: list[float] = []
+
+    def fake_urlopen(request: Request, timeout: float) -> FakeResponse:
+        response = next(responses)
+        if isinstance(response, HTTPError):
+            raise response
+        return response
+
+    monkeypatch.setattr("ribelle.infrastructure.musicbrainz_catalog.urlopen", fake_urlopen)
+
+    assert MusicBrainzCatalog(sleep=delays.append).search("Artist", "Album") == ()
+    assert delays == [1.0, 2.0, 4.0]
+
+
+def test_search_filters_by_medium_track_count_and_escapes_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[Request] = []
+
+    def fake_urlopen(request: Request, timeout: float) -> FakeResponse:
+        requests.append(request)
+        return FakeResponse({"releases": []})
+
+    monkeypatch.setattr("ribelle.infrastructure.musicbrainz_catalog.urlopen", fake_urlopen)
+
+    assert create_catalog().search('Artist "Live"', "Album", track_count=14) == ()
+    assert "tracksmedium%3A14" in requests[0].full_url
+    assert "%5C%22Live%5C%22" in requests[0].full_url
+
+
+def test_search_browses_shared_release_group_in_a_single_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses: Iterator[FakeResponse] = iter(
+        [
+            FakeResponse(
+                {
+                    "releases": [
+                        {"id": "release-1", "release-group": {"id": "group-1"}},
+                        {"id": "release-2", "release-group": {"id": "group-1"}},
+                    ]
+                }
+            ),
+            FakeResponse(
+                {
+                    "releases": [
+                        {
+                            "title": "Buena Vista Social Club",
+                            "date": "1997-09-16",
+                            "artist-credit": [
+                                {"artist": {"name": "Buena Vista Social Club"}, "joinphrase": ""}
+                            ],
+                            "media": [{"tracks": [{"position": 1, "title": "Chan Chan"}]}],
+                        },
+                        {
+                            "title": "Buena Vista Social Club",
+                            "date": "1997-06-23",
+                            "artist-credit": [
+                                {"artist": {"name": "Buena Vista Social Club"}, "joinphrase": ""}
+                            ],
+                            "media": [{"tracks": [{"position": 1, "title": "Chan Chan"}]}],
+                        },
+                    ]
+                }
+            ),
+        ]
+    )
+    requests: list[Request] = []
+
+    def fake_urlopen(request: Request, timeout: float) -> FakeResponse:
+        requests.append(request)
+        return next(responses)
+
+    monkeypatch.setattr("ribelle.infrastructure.musicbrainz_catalog.urlopen", fake_urlopen)
+
+    albums = create_catalog().search(
+        "Buena Vista Social Club",
+        "Buena Vista Social Club",
+        track_count=1,
+    )
+
+    assert len(requests) == 2
+    assert "release-group=group-1" in requests[1].full_url
+    assert "inc=artist-credits+recordings" in requests[1].full_url
+    assert len(albums) == 2
+    assert albums[0].year == "1997"
+
+
+def test_search_falls_back_to_release_lookups_when_release_group_browse_lacks_track_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses: Iterator[FakeResponse] = iter(
+        [
+            FakeResponse(
+                {
+                    "releases": [
+                        {"id": "release-1", "release-group": {"id": "group-1"}},
+                        {"id": "release-2", "release-group": {"id": "group-1"}},
+                    ]
+                }
+            ),
+            FakeResponse(
+                {
+                    "releases": [
+                        {
+                            "title": "Album",
+                            "date": "2000",
+                            "artist-credit": [{"artist": {"name": "Artist"}}],
+                            "media": [
+                                {
+                                    "tracks": [
+                                        {"position": 1, "title": "One"},
+                                        {"position": 2, "title": "Two"},
+                                    ]
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ),
+            FakeResponse(
+                {
+                    "title": "Album",
+                    "date": "1997",
+                    "artist-credit": [{"artist": {"name": "Artist"}}],
+                    "media": [{"tracks": [{"position": 1, "title": "Only song"}]}],
+                }
+            ),
+            FakeResponse(
+                {
+                    "title": "Album",
+                    "date": "1998",
+                    "artist-credit": [{"artist": {"name": "Artist"}}],
+                    "media": [{"tracks": [{"position": 1, "title": "Only song"}]}],
+                }
+            ),
+        ]
+    )
+    requests: list[Request] = []
+
+    def fake_urlopen(request: Request, timeout: float) -> FakeResponse:
+        requests.append(request)
+        return next(responses)
+
+    monkeypatch.setattr("ribelle.infrastructure.musicbrainz_catalog.urlopen", fake_urlopen)
+
+    albums = create_catalog().search("Artist", "Album", track_count=1)
+
+    assert len(requests) == 4
+    assert "/release/release-1?" in requests[2].full_url
+    assert "/release/release-2?" in requests[3].full_url
+    assert [album.year for album in albums] == ["1997", "1998"]
+
+
+def test_search_returns_fetched_albums_when_a_later_release_lookup_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_release = FakeResponse(
+        {
+            "title": "Album",
+            "date": "1997",
+            "artist-credit": [{"artist": {"name": "Artist"}}],
+            "media": [{"tracks": [{"position": 1, "title": "Song"}]}],
+        }
+    )
+    responses: list[FakeResponse] = [
+        FakeResponse({"releases": [{"id": "release-1"}, {"id": "release-2"}]}),
+        first_release,
+    ]
+    call_index = 0
+
+    def fake_urlopen(request: Request, timeout: float) -> FakeResponse:
+        nonlocal call_index
+        if call_index < len(responses):
+            response = responses[call_index]
+            call_index += 1
+            return response
+        raise HTTPError(request.full_url, 503, "Service Unavailable", Message(), None)
+
+    monkeypatch.setattr("ribelle.infrastructure.musicbrainz_catalog.urlopen", fake_urlopen)
+
+    albums = create_catalog().search("Artist", "Album")
+
+    assert albums == (
+        AlbumMetadata(
+            artist="Artist",
+            title="Album",
+            year="1997",
+            tracks=(TrackMetadata(number=1, title="Song"),),
+        ),
+    )
 
 
 @pytest.mark.parametrize("payload", [[], {}, {"releases": "invalid"}])

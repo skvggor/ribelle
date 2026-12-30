@@ -243,7 +243,12 @@ class RibelleApp(App[None]):
                 return
 
             self.query_one(STATUS_SELECTOR, Static).update("Searching MusicBrainz...")
-            albums = await asyncio.to_thread(self._catalog.search, artist, album_title)
+            albums = await asyncio.to_thread(
+                self._catalog.search,
+                artist,
+                album_title,
+                disc_track_count,
+            )
             matching_discs = find_matching_discs(albums, disc_track_count)
             if not matching_discs:
                 self._show_error(
@@ -258,7 +263,7 @@ class RibelleApp(App[None]):
                 await self._rip_selected(matched_album, disc_number, device, output_directory)
                 return
             self._show_release_choices(matching_discs)
-        except (MutagenError, OSError, RuntimeError, ValueError) as error:
+        except (CalledProcessError, MutagenError, OSError, RuntimeError, ValueError) as error:
             self._show_error(_error_message(error))
         finally:
             self._busy = False

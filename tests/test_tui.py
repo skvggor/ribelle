@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from subprocess import CalledProcessError
 
 import pytest
 from textual.app import App
@@ -17,7 +18,7 @@ class FakeDiscReader:
         self,
         track_count: int = 1,
         devices: tuple[str, ...] = ("/dev/sr0",),
-        error: OSError | None = None,
+        error: Exception | None = None,
         eject_error: Exception | None = None,
     ) -> None:
         self._track_count = track_count
@@ -67,9 +68,16 @@ class FakeCatalog:
         self._albums = albums
         self._error = error
         self.searches: list[tuple[str, str]] = []
+        self.searched_track_counts: list[int | None] = []
 
-    def search(self, artist: str, title: str) -> tuple[AlbumMetadata, ...]:
+    def search(
+        self,
+        artist: str,
+        title: str,
+        track_count: int | None = None,
+    ) -> tuple[AlbumMetadata, ...]:
         self.searches.append((artist, title))
+        self.searched_track_counts.append(track_count)
         if self._error is not None:
             raise self._error
         return self._albums
@@ -154,6 +162,7 @@ async def test_tui_automatically_rips_a_single_matching_release(tmp_path: Path) 
 
         assert disc_reader.inspected_devices == ["/dev/sr0"]
         assert catalog.searches == [("Artist", "Album")]
+        assert catalog.searched_track_counts == [1]
         assert ripper.rips == [(album, "/dev/sr0", tmp_path, 1)]
         assert "complete" in static_text(app, "#status").lower()
         progress_widget = app.query_one("#rip-progress", ProgressBar)
@@ -454,3 +463,26 @@ async def test_tui_falls_back_to_terminal_bell_when_sound_player_raises(
         assert sound_player.play_count == 1
         assert bell_calls == [True]
         assert "complete" in static_text(app, "#status").lower()
+
+
+@pytest.mark.asyncio
+async def test_tui_reports_cdparanoia_process_errors_during_search_without_crashing() -> None:
+    disc_error = CalledProcessError(
+        1,
+        ["cdparanoia", "-Q", "-d", "/dev/sr0"],
+        stderr="004: Unable to read table of contents header\n",
+    )
+    app = RibelleApp(FakeDiscReader(error=disc_error), FakeCatalog(()), FakeAlbumRipper())
+
+    async with app.run_test() as pilot:
+        await pilot.click("#artist-input")
+        await pilot.press(*"Criolo")
+        await pilot.click("#album-input")
+        await pilot.press(*"Convoque seu buda")
+        await pilot.click("#search-button")
+        await pilot.pause(0.1)
+
+        assert "unable to read table of contents header" in static_text(app, "#status").lower()
+        assert app.is_running
+        assert app.query_one("#search-button", Button).disabled is False
+        assert app.query_one("#eject-button", Button).disabled is False
